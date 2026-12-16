@@ -10,7 +10,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ninja-build lld unzip
       - name: Clone ollvm-clang (LLVM 23.0.0 + OLLVM)
         run: git clone --depth 1 -b 'clang+ollvm-23.0.0' https://github.com/ollvm-adaplite/ollvm-clang.git src
-      - name: Configure
+      - name: Configure (clang + lld)
         run: |
           cmake -S src/llvm -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
@@ -25,12 +25,33 @@ jobs:
         run: cmake --build build -j"$(nproc)"
       - name: Install
         run: cmake --install build
-      - name: Fetch NDK r31-beta1 (sysroot + compiler-rt builtins)
+      - name: Fetch NDK r31-beta1 (sysroot only)
         run: |
           curl -fsSL -o ndk.zip https://dl.google.com/android/repository/android-ndk-r31-beta1-linux-arm64.zip
           unzip -q ndk.zip
           ls -d android-ndk-*
-      - name: Assemble full bundle (clang+lld + NDK sysroot + builtins)
+      - name: Build compiler-rt builtins for Android arm64 (from source)
+        run: |
+          NDK=$(ls -d android-ndk-* | head -1)
+          SYS="$NDK/toolchains/llvm/prebuilt/linux-arm64/sysroot"
+          cmake -S src/compiler-rt -B cr -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER="$PWD/install/bin/clang" \
+            -DCMAKE_CXX_COMPILER="$PWD/install/bin/clang++" \
+            -DCMAKE_C_FLAGS="-target aarch64-linux-android28 --sysroot=$SYS" \
+            -DCMAKE_CXX_FLAGS="-target aarch64-linux-android28 --sysroot=$SYS" \
+            -DCMAKE_ASM_FLAGS="-target aarch64-linux-android28 --sysroot=$SYS" \
+            -DCOMPILER_RT_BUILD_BUILTINS=ON \
+            -DCOMPILER_RT_BUILD_SANITIZERS=OFF \
+            -DCOMPILER_RT_BUILD_XRAY=OFF \
+            -DCOMPILER_RT_BUILD_LIBFUZZER=OFF \
+            -DCOMPILER_RT_BUILD_PROFILE=OFF \
+            -DCOMPILER_RT_BUILD_MEMPROF=OFF \
+            -DCOMPILER_RT_BUILD_ORC=OFF \
+            -DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON
+          cmake --build cr -j"$(nproc)"
+          find cr -name '*.a' | head -20
+      - name: Assemble full bundle (own clang+lld+builtins; NDK sysroot)
         run: |
           NDK=$(ls -d android-ndk-* | head -1)
           PRE="$NDK/toolchains/llvm/prebuilt/linux-arm64"
@@ -38,16 +59,11 @@ jobs:
           cp -a install/. bundle/
           mkdir -p bundle/sysroot
           cp -a "$PRE/sysroot/." bundle/sysroot/
-          # NDK's compiler-rt builtins (libclang_rt.builtins-aarch64-android.a 等) 并进我们 clang 的 resource dir
-          for d in "$PRE"/lib/clang/*; do
-            ver=$(basename "$d")
-            mkdir -p "bundle/lib/clang/$ver/lib"
-            cp -a "$d/lib/linux" "bundle/lib/clang/$ver/lib/" 2>/dev/null || true
-          done
-          # 也带上 NDK 的 llvm-ar/nm/strip 等小工具（如果没有）
-          cp -n "$PRE/bin/llvm-ar" "$PRE/bin/llvm-nm" "$PRE/bin/llvm-strip" "$PRE/bin/llvm-objdump" "$PRE/bin/llvm-objcopy" "$PRE/bin/llvm-readelf" bundle/bin/ 2>/dev/null || true
+          VER=$(basename "$(ls -d bundle/lib/clang/* | head -1)")
+          mkdir -p "bundle/lib/clang/$VER/lib/linux"
+          find cr -name 'libclang_rt.*android*.a' -exec cp -a {} "bundle/lib/clang/$VER/lib/linux/" \;
+          ls -la "bundle/lib/clang/$VER/lib/linux"
           tar -C bundle -cJf ollvm-clang-arm64-full.tar.xz .
-          ls -la ollvm-clang-arm64-full.tar.xz
       - uses: actions/upload-artifact@v4
         with:
           name: ollvm-clang-arm64-full
