@@ -1,4 +1,4 @@
-name: build-ollvm-arm64-full
+name: build-ollvm-ndk-arm64
 on:
   workflow_dispatch:
 
@@ -7,10 +7,10 @@ jobs:
     runs-on: ubuntu-24.04-arm
     steps:
       - name: Install build tools
-        run: sudo apt-get update && sudo apt-get install -y ninja-build lld unzip
+        run: sudo apt-get update && sudo apt-get install -y ninja-build lld unzip xz-utils
       - name: Clone ollvm-clang (LLVM 23.0.0 + OLLVM)
         run: git clone --depth 1 -b 'clang+ollvm-23.0.0' https://github.com/ollvm-adaplite/ollvm-clang.git src
-      - name: Configure (clang + lld)
+      - name: Configure (clang + lld, static)
         run: |
           cmake -S src/llvm -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
@@ -18,57 +18,34 @@ jobs:
             -DLLVM_TARGETS_TO_BUILD=AArch64 \
             -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_DOCS=OFF \
             -DLLVM_ENABLE_ASSERTIONS=OFF \
-            -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF \
+            -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_TERMINFO=OFF \
             -DLLVM_USE_LINKER=lld \
+            -DCMAKE_C_FLAGS="-fPIE" -DCMAKE_CXX_FLAGS="-fPIE" \
+            -DCMAKE_EXE_LINKER_FLAGS="-static-pie" \
             -DCMAKE_INSTALL_PREFIX="$PWD/install"
       - name: Build
         run: cmake --build build -j"$(nproc)"
       - name: Install
         run: cmake --install build
-      - name: Fetch NDK r31-beta1 (sysroot only)
+      - name: Fetch official NDK r31-beta1 (linux-arm64)
         run: |
           curl -fsSL -o ndk.zip https://dl.google.com/android/repository/android-ndk-r31-beta1-linux-arm64.zip
           unzip -q ndk.zip
           ls -d android-ndk-*
-      - name: Build compiler-rt builtins for Android arm64 (from source)
+      - name: Swap OLLVM clang into NDK (everything else official)
         run: |
           NDK=$(ls -d android-ndk-* | head -1)
-          SYS="$PWD/$NDK/toolchains/llvm/prebuilt/linux-arm64/sysroot"
-          cmake -S src/compiler-rt -B cr -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER="$PWD/install/bin/clang" \
-            -DCMAKE_CXX_COMPILER="$PWD/install/bin/clang++" \
-            -DCMAKE_C_COMPILER_TARGET=aarch64-linux-android28 \
-            -DCMAKE_CXX_COMPILER_TARGET=aarch64-linux-android28 \
-            -DCMAKE_SYSROOT="$SYS" \
-            -DCMAKE_C_FLAGS="--sysroot=$SYS" \
-            -DCMAKE_CXX_FLAGS="--sysroot=$SYS" \
-            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
-            -DLLVM_ENABLE_PER_TARGET_RUNTIME_DIR=ON \
-            -DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON \
-            -DCOMPILER_RT_BUILD_BUILTINS=ON \
-            -DCOMPILER_RT_BUILD_SANITIZERS=OFF \
-            -DCOMPILER_RT_BUILD_XRAY=OFF \
-            -DCOMPILER_RT_BUILD_LIBFUZZER=OFF \
-            -DCOMPILER_RT_BUILD_PROFILE=OFF \
-            -DCOMPILER_RT_BUILD_MEMPROF=OFF \
-            -DCOMPILER_RT_BUILD_ORC=OFF
-          cmake --build cr -j"$(nproc)"
-          find cr -name '*.a' | head -20
-      - name: Assemble full bundle (own clang+lld+builtins; NDK sysroot)
+          PRE="$PWD/$NDK/toolchains/llvm/prebuilt/linux-arm64"
+          ls "$PWD/install/bin" | head -40
+          cp -f "$PWD/install/bin/clang-23" "$PRE/bin/clang-23"
+          chmod +x "$PRE/bin/clang-23"
+          "$PRE/bin/clang" --version | head -2
+          file "$PRE/bin/clang-23" || true
+      - name: Package
         run: |
           NDK=$(ls -d android-ndk-* | head -1)
-          PRE="$NDK/toolchains/llvm/prebuilt/linux-arm64"
-          mkdir -p bundle
-          cp -a install/. bundle/
-          mkdir -p bundle/sysroot
-          cp -a "$PRE/sysroot/." bundle/sysroot/
-          VER=$(basename "$(ls -d bundle/lib/clang/* | head -1)")
-          mkdir -p "bundle/lib/clang/$VER/lib"
-          cp -a cr/lib/. "bundle/lib/clang/$VER/lib/"
-          find "bundle/lib/clang/$VER/lib" -name '*.a' | head -20
-          tar -C bundle -cJf ollvm-clang-arm64-full.tar.xz .
+          tar -cJf ollvm-ndk-r31-beta1-arm64.tar.xz "$NDK"
       - uses: actions/upload-artifact@v4
         with:
-          name: ollvm-clang-arm64-full
-          path: ollvm-clang-arm64-full.tar.xz
+          name: ollvm-ndk-r31-beta1-arm64
+          path: ollvm-ndk-r31-beta1-arm64.tar.xz
