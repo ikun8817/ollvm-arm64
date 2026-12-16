@@ -33,22 +33,27 @@ jobs:
       - name: Build compiler-rt builtins for Android arm64 (from source)
         run: |
           NDK=$(ls -d android-ndk-* | head -1)
-          SYS="$NDK/toolchains/llvm/prebuilt/linux-arm64/sysroot"
+          SYS="$PWD/$NDK/toolchains/llvm/prebuilt/linux-arm64/sysroot"
           cmake -S src/compiler-rt -B cr -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER="$PWD/install/bin/clang" \
             -DCMAKE_CXX_COMPILER="$PWD/install/bin/clang++" \
-            -DCMAKE_C_FLAGS="-target aarch64-linux-android28 --sysroot=$SYS" \
-            -DCMAKE_CXX_FLAGS="-target aarch64-linux-android28 --sysroot=$SYS" \
-            -DCMAKE_ASM_FLAGS="-target aarch64-linux-android28 --sysroot=$SYS" \
+            -DCMAKE_C_COMPILER_TARGET=aarch64-linux-android28 \
+            -DCMAKE_CXX_COMPILER_TARGET=aarch64-linux-android28 \
+            -DCOMPILER_RT_DEFAULT_TARGET_TRIPLE=aarch64-linux-android28 \
+            -DCMAKE_SYSROOT="$SYS" \
+            -DCMAKE_C_FLAGS="--sysroot=$SYS" \
+            -DCMAKE_CXX_FLAGS="--sysroot=$SYS" \
+            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+            -DLLVM_ENABLE_PER_TARGET_RUNTIME_DIR=ON \
+            -DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON \
             -DCOMPILER_RT_BUILD_BUILTINS=ON \
             -DCOMPILER_RT_BUILD_SANITIZERS=OFF \
             -DCOMPILER_RT_BUILD_XRAY=OFF \
             -DCOMPILER_RT_BUILD_LIBFUZZER=OFF \
             -DCOMPILER_RT_BUILD_PROFILE=OFF \
             -DCOMPILER_RT_BUILD_MEMPROF=OFF \
-            -DCOMPILER_RT_BUILD_ORC=OFF \
-            -DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON
+            -DCOMPILER_RT_BUILD_ORC=OFF
           cmake --build cr -j"$(nproc)"
           find cr -name '*.a' | head -20
       - name: Assemble full bundle (own clang+lld+builtins; NDK sysroot)
@@ -60,9 +65,9 @@ jobs:
           mkdir -p bundle/sysroot
           cp -a "$PRE/sysroot/." bundle/sysroot/
           VER=$(basename "$(ls -d bundle/lib/clang/* | head -1)")
-          mkdir -p "bundle/lib/clang/$VER/lib/linux"
-          find cr -name 'libclang_rt.*android*.a' -exec cp -a {} "bundle/lib/clang/$VER/lib/linux/" \;
-          ls -la "bundle/lib/clang/$VER/lib/linux"
+          mkdir -p "bundle/lib/clang/$VER/lib"
+          cp -a cr/lib/. "bundle/lib/clang/$VER/lib/"
+          find "bundle/lib/clang/$VER/lib" -name '*.a' | head -20
           tar -C bundle -cJf ollvm-clang-arm64-full.tar.xz .
       - uses: actions/upload-artifact@v4
         with:
