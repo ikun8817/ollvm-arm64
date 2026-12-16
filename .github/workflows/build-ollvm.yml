@@ -1,4 +1,4 @@
-name: build-ollvm-arm64
+name: build-ollvm-arm64-full
 on:
   workflow_dispatch:
 
@@ -7,14 +7,14 @@ jobs:
     runs-on: ubuntu-24.04-arm
     steps:
       - name: Install build tools
-        run: sudo apt-get update && sudo apt-get install -y ninja-build lld
+        run: sudo apt-get update && sudo apt-get install -y ninja-build lld unzip
       - name: Clone ollvm-clang (LLVM 23.0.0 + OLLVM)
         run: git clone --depth 1 -b 'clang+ollvm-23.0.0' https://github.com/ollvm-adaplite/ollvm-clang.git src
       - name: Configure
         run: |
           cmake -S src/llvm -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DLLVM_ENABLE_PROJECTS=clang \
+            -DLLVM_ENABLE_PROJECTS="clang;lld" \
             -DLLVM_TARGETS_TO_BUILD=AArch64 \
             -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_DOCS=OFF \
             -DLLVM_ENABLE_ASSERTIONS=OFF \
@@ -25,9 +25,30 @@ jobs:
         run: cmake --build build -j"$(nproc)"
       - name: Install
         run: cmake --install build
-      - name: Pack
-        run: tar -C install -cJf ollvm-clang-arm64.tar.xz .
+      - name: Fetch NDK r31-beta1 (sysroot + compiler-rt builtins)
+        run: |
+          curl -fsSL -o ndk.zip https://dl.google.com/android/repository/android-ndk-r31-beta1-linux-arm64.zip
+          unzip -q ndk.zip
+          ls -d android-ndk-*
+      - name: Assemble full bundle (clang+lld + NDK sysroot + builtins)
+        run: |
+          NDK=$(ls -d android-ndk-* | head -1)
+          PRE="$NDK/toolchains/llvm/prebuilt/linux-arm64"
+          mkdir -p bundle
+          cp -a install/. bundle/
+          mkdir -p bundle/sysroot
+          cp -a "$PRE/sysroot/." bundle/sysroot/
+          # NDK's compiler-rt builtins (libclang_rt.builtins-aarch64-android.a 等) 并进我们 clang 的 resource dir
+          for d in "$PRE"/lib/clang/*; do
+            ver=$(basename "$d")
+            mkdir -p "bundle/lib/clang/$ver/lib"
+            cp -a "$d/lib/linux" "bundle/lib/clang/$ver/lib/" 2>/dev/null || true
+          done
+          # 也带上 NDK 的 llvm-ar/nm/strip 等小工具（如果没有）
+          cp -n "$PRE/bin/llvm-ar" "$PRE/bin/llvm-nm" "$PRE/bin/llvm-strip" "$PRE/bin/llvm-objdump" "$PRE/bin/llvm-objcopy" "$PRE/bin/llvm-readelf" bundle/bin/ 2>/dev/null || true
+          tar -C bundle -cJf ollvm-clang-arm64-full.tar.xz .
+          ls -la ollvm-clang-arm64-full.tar.xz
       - uses: actions/upload-artifact@v4
         with:
-          name: ollvm-clang-arm64
-          path: ollvm-clang-arm64.tar.xz
+          name: ollvm-clang-arm64-full
+          path: ollvm-clang-arm64-full.tar.xz
